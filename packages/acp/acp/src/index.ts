@@ -48,12 +48,15 @@ import {
 import type { ModelSelection } from '@deepseek-ai/dsh-agent'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-persistence'
+// Side-effect type import: declaration-merges the skill catalog read below.
+import type { SkillSummary } from '@deepseek-ai/dsh-skill'
 // Side-effect type import: declaration-merges the approval waterfall answered below.
 import type {} from '@deepseek-ai/dsh-user-approval'
 import { supportsAcpImagePrompts } from './content.ts'
 import { AcpMcpConfigError } from './mcp.ts'
 import { AcpModelConfigError } from './model-control.ts'
 import { AcpSession } from './session.ts'
+import { skillCommands, translateSkillMentions, userInvocableNames } from './skills.ts'
 
 const DEFAULT_SESSION_LIST_PAGE_SIZE = 100
 
@@ -130,6 +133,32 @@ export function apply(ctx: Context, config: AcpConfig): void {
       logger.warn(`acp: session/update failed: ${String(error)}`)
     }
     /* v8 ignore stop */
+  }
+
+  /**
+   * Read the session's user-facing skill catalog. An absent service or a
+   * failing provider leaves the command channel unadvertised rather than
+   * failing session setup or the prompt.
+   */
+  const loadSkills = async (record: AcpSession, signal: AbortSignal): Promise<readonly SkillSummary[] | undefined> => {
+    const skills = ctx.get('skills')
+    if (skills === undefined) return undefined
+    try {
+      return await skills.list({ cwd: record.agent.session.header.cwd, scope: record.agent, signal })
+    } catch (error: unknown) {
+      logger.warn(`acp: skill catalog unavailable: ${errorChain(error)}`)
+      return undefined
+    }
+  }
+
+  /** Publish the current skill catalog on one session's command channel. */
+  const advertiseSkills = async (record: AcpSession, signal: AbortSignal): Promise<void> => {
+    const skills = await loadSkills(record, signal)
+    if (skills === undefined) return
+    await notify({
+      sessionId: record.agent.session.id,
+      update: { sessionUpdate: 'available_commands_update', availableCommands: skillCommands(skills) },
+    })
   }
 
   ctx.on('session/event', (session, event) => {
@@ -228,6 +257,7 @@ export function apply(ctx: Context, config: AcpConfig): void {
         // The attached log writer's flush materializes an empty session durably.
         await ctx.sessions.flush(record.agent.session)
         assertOpen()
+        await advertiseSkills(record, signal)
         return { sessionId, configOptions }
       } catch (error: unknown) {
         sessions.delete(sessionId)
@@ -280,7 +310,9 @@ export function apply(ctx: Context, config: AcpConfig): void {
         }
         sessions.set(sessionId, record)
         try {
-          return { configOptions: await record.configOptions(signal) }
+          const configOptions = await record.configOptions(signal)
+          await advertiseSkills(record, signal)
+          return { configOptions }
         } catch (error: unknown) {
           sessions.delete(sessionId)
           await record.close('session/resume option discovery failed')
@@ -361,7 +393,13 @@ export function apply(ctx: Context, config: AcpConfig): void {
     async prompt(params: PromptRequest, requestSignal: AbortSignal): Promise<PromptResponse> {
       assertOpen()
       const record = requireSession(brandString<SessionId>(params.sessionId))
-      return record.prompt(params, imagePromptEnabled, requestSignal)
+      // acpRegistry clients send `$name` for a picked skill; the harness claims
+      // the `/name` gesture, so translate only names this session advertises.
+      const skills = await loadSkills(record, requestSignal)
+      const prompt = skills === undefined
+        ? params.prompt
+        : translateSkillMentions(params.prompt, userInvocableNames(skills))
+      return record.prompt({ ...params, prompt }, imagePromptEnabled, requestSignal)
     },
 
     cancel(params: CancelNotification): Promise<void> {

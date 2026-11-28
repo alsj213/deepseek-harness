@@ -39,6 +39,9 @@
       "path": "../../session/session-persistence"
     },
     {
+      "path": "../../skill/skill"
+    },
+    {
       "path": "../../interaction/user-approval"
     }
   ]
