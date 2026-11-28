@@ -160,6 +160,17 @@ export function apply(ctx: Context, config: AcpConfig): void {
     })
   }
 
+  /**
+   * Advertise after the setup response has been written so the client already
+   * knows the session id; sending before the response makes strict clients drop
+   * the update.
+   */
+  const advertiseLater = (record: AcpSession): void => {
+    setImmediate(() => {
+      void advertiseSkills(record, new AbortController().signal)
+    })
+  }
+
   ctx.on('session/event', (session, event) => {
     const record = sessions.get(session.header.id)
     if (record?.ownsSession(session) === true) record.onSessionEvent(session, event)
@@ -259,7 +270,7 @@ export function apply(ctx: Context, config: AcpConfig): void {
         // The attached log writer's flush materializes an empty session durably.
         await ctx.sessions.flush(record.agent.session)
         assertOpen()
-        await advertiseSkills(record, signal)
+        advertiseLater(record)
         return { sessionId, configOptions }
       } catch (error: unknown) {
         sessions.delete(sessionId)
@@ -312,7 +323,7 @@ export function apply(ctx: Context, config: AcpConfig): void {
         sessions.set(sessionId, record)
         try {
           const configOptions = await record.configOptions(signal)
-          await advertiseSkills(record, signal)
+          advertiseLater(record)
           return { configOptions }
         } catch (error: unknown) {
           sessions.delete(sessionId)
@@ -395,11 +406,12 @@ export function apply(ctx: Context, config: AcpConfig): void {
       const record = requireSession(brandString<SessionId>(params.sessionId))
       // acpRegistry clients send `$name` for a picked skill; the harness claims
       // the `/name` gesture, so translate only names this session advertises.
-      const skills = await loadSkills(record, requestSignal)
-      const prompt = skills === undefined
-        ? params.prompt
-        : translateSkillMentions(params.prompt, userInvocableNames(skills))
-      return record.prompt({ ...params, prompt }, imagePromptEnabled, requestSignal)
+      return record.prompt(params, imagePromptEnabled, requestSignal, async (prompt, signal) => {
+        const skills = await loadSkills(record, signal)
+        return skills === undefined
+          ? prompt
+          : translateSkillMentions(prompt, userInvocableNames(skills))
+      })
     },
 
     cancel(params: CancelNotification): Promise<void> {

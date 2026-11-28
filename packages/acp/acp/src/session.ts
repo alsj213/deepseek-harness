@@ -218,12 +218,14 @@ export class AcpSession {
    * @param params - standard ACP prompt request for this session.
    * @param imageEnabled - connection capability advertised at initialization.
    * @param requestSignal - JSON-RPC request cancellation signal.
+   * @param prepare - prompt rewrite run after the prompt slot is reserved.
    * @returns the correlated standard stop reason after ordered updates drain.
    */
   async prompt(
     params: PromptRequest,
     imageEnabled: boolean,
-    requestSignal?: AbortSignal,
+    requestSignal: AbortSignal | undefined,
+    prepare: (prompt: PromptRequest['prompt'], signal: AbortSignal) => Promise<PromptRequest['prompt']>,
   ): Promise<PromptResponse> {
     this.assertActive()
     if (this.inflight !== undefined) throw invalidParams('a prompt is already in flight for this session')
@@ -258,10 +260,12 @@ export class AcpSession {
         if (this.ctx.agents.get(this.agent.id) !== this.agent) {
           throw internalError('prompt was not queued: the agent was disposed outside the bridge')
         }
+        const prompt = await prepare(params.prompt, admissionController.signal)
+        admissionController.signal.throwIfAborted()
         const content = await admitAcpPrompt(
           this.ctx,
           promptSelection,
-          params.prompt,
+          prompt,
           imageEnabled,
           admissionController.signal,
         )

@@ -230,13 +230,20 @@ export async function makeBridgeHarness(options: {
   persistenceRoot?: string
   /** Skill catalog exposed through the optional `skills` service. */
   skills?: readonly SkillSummary[]
+  /** When set, the optional `skills` service rejects catalog reads. */
+  skillsFailure?: Error
+  /** When set, replaces the catalog reader (for deferred or custom reads). */
+  skillsList?: () => Promise<readonly SkillSummary[]>
 } = {}): Promise<BridgeHarness> {
   const adapter = new MockAdapter(options.script ?? [], options.imageCapable === true)
   const ctx = new Context()
-  if (options.skills !== undefined) {
-    const catalog = [...options.skills]
+  if (options.skills !== undefined || options.skillsFailure !== undefined || options.skillsList !== undefined) {
+    const catalog = [...options.skills ?? []]
+    const failure = options.skillsFailure
     ctx.provide('skills', {
-      list: () => Promise.resolve([...catalog]),
+      list: options.skillsList ?? (failure === undefined
+        ? () => Promise.resolve([...catalog])
+        : () => Promise.reject(failure)),
       get: () => Promise.resolve(undefined),
     } as never)
   }
